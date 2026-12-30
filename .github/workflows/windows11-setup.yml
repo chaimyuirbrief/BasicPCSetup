@@ -1,0 +1,73 @@
+name: Windows11_Setup.bat
+
+on:
+  pull_request:
+    paths: ['Windows11_Setup.bat', '.github/workflows/windows11-setup.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-11:
+    # A real Windows 11 client: the script refuses to run on Windows Server.
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: File format and syntax (Windows PowerShell 5.1)
+        run: |
+          $text = [IO.File]::ReadAllText("$PWD\Windows11_Setup.bat")
+          if ($text -match '[^\x09\x0A\x0D\x20-\x7E]') { throw 'not plain ASCII' }
+          if ($text -match '(?<!\r)\n') { throw 'cmd needs CRLF line endings' }
+          foreach ($m in 'SETUP__', 'BITLOCKER__') {
+              $err = $null
+              $part = ($text -split ('#__WIN11_' + $m))[1]
+              [void][Management.Automation.Language.Parser]::ParseInput($part, [ref]$null, [ref]$err)
+              if ($err) { $err | Out-String | Write-Host; throw "syntax errors in $m" }
+          }
+
+      # Windows Update is off (up to an hour) and so is NOIPV6 (it touches the
+      # runner's own connection). Everything else runs for real, twice.
+      - name: Run it twice, unattended
+        run: |
+          $t = [IO.File]::ReadAllText("$PWD\Windows11_Setup.bat")
+          foreach ($n in 'UPDATES', 'OPTIONAL') { $t = $t.Replace("set `"W11_$n=1`"", "set `"W11_$n=0`"") }
+          foreach ($n in 'PRIVATENET', 'RDP') { $t = $t.Replace("set `"W11_$n=0`"", "set `"W11_$n=1`"") }
+          $bat = "$env:RUNNER_TEMP\setup test.bat"
+          [IO.File]::WriteAllText($bat, $t)
+          foreach ($i in 1, 2) {
+              & $bat /auto
+              if ($LASTEXITCODE -ne 0) { throw "run $i ended with exit code $LASTEXITCODE" }
+          }
+
+      - name: Check what it set
+        run: |
+          $script:bad = 0
+          function Check($Path, $Name, $Want) {
+              $got = (Get-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction SilentlyContinue).$Name
+              if ("$got" -ne "$Want") { $script:bad++; Write-Host "FAIL $Path $Name = '$got', expected '$Want'" } else { Write-Host "ok   $Name = $got" }
+          }
+          $scr = "$env:SystemRoot\System32\scrnsave.scr"
+          if (-not (Test-Path $scr)) { $script:bad++; Write-Host 'FAIL scrnsave.scr is not on this Windows' }
+          reg.exe load HKU\Check C:\Users\Default\NTUSER.DAT
+          foreach ($r in 'Registry::HKEY_CURRENT_USER', 'Registry::HKEY_USERS\Check') {
+              $cv = "$r\Software\Microsoft\Windows\CurrentVersion"
+              Check "$r\Control Panel\Desktop" 'SCRNSAVE.EXE' $scr
+              Check "$r\Control Panel\Desktop" 'ScreenSaveTimeOut' 1800
+              Check "$r\Software\Policies\Microsoft\Windows\Control Panel\Desktop" 'ScreenSaverIsSecure' 1
+              Check "$cv\Explorer\Advanced" 'TaskbarAl' 0
+              Check "$cv\Explorer\Advanced" 'Start_IrisRecommendations' 0
+              Check "$cv\ContentDeliveryManager" 'SubscribedContent-353696Enabled' 0
+              Check "$r\Software\Microsoft\Clipboard" 'EnableClipboardHistory' 1
+              Check "$r\Software\Policies\Microsoft\Windows\Explorer" 'DisableSearchBoxSuggestions' 1
+          }
+          Check 'HKLM:\SOFTWARE\Policies\Microsoft\FVE' 'EncryptionMethodWithXtsOs' 7
+          Check 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' 'fDenyTSConnections' 0
+          [void][xml](Get-Content -Raw "$env:ProgramData\Win11Setup\TaskbarLayout.xml")
+          if ($script:bad) { throw "$script:bad value(s) wrong" }
+          exit 0
