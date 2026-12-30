@@ -2,7 +2,7 @@
 setlocal EnableExtensions DisableDelayedExpansion
 title Windows 11 Setup
 rem ============================================================
-rem  WINDOWS 11 SETUP  -  generic edition 1.0
+rem  WINDOWS 11 SETUP  -  generic edition 1.1
 rem
 rem  Double-click it and answer Yes to the Windows permission prompt.
 rem  It shows a list of what it will do. Type a number to switch an
@@ -10,7 +10,11 @@ rem  item on or off, then press Enter to start.
 rem
 rem  It installs no apps and no certificates, and sends nothing to
 rem  anyone. Its only downloads are from Windows Update.
+rem  The clock item asks time.windows.com and time.cloudflare.com for
+rem  the time.
 rem  The log is saved to your Desktop. Nothing restarts by itself.
+rem  The log names this PC, its user, accounts and network adapters:
+rem  look through it before you post it anywhere.
 rem
 rem  Unattended:  Windows11_Setup.bat /auto
 rem     no questions - uses the defaults below. Run it elevated, as the
@@ -52,7 +56,7 @@ exit /b %errorlevel%
 # =====================================================================
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$Version = 'generic 1.0'
+$Version = 'generic 1.1'
 $Auto    = ($env:W11_ARG -match '^[/-]+auto$')
 $PsExe   = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $Inv     = [Globalization.CultureInfo]::InvariantCulture
@@ -110,16 +114,16 @@ $Items = @(
     @('TASKBAR',      'Tidy taskbar and clock: left-aligned, no Widgets, End task, date and time'),
     @('PINS',         'Taskbar pins: File Explorer, Edge, Copilot (your own pins are kept)'),
     @('NOWEBSEARCH',  'No Bing / web results in Start menu search'),
-    @('NONAGS',       'No backup reminders, suggestions and "finish setting up" screens'),
+    @('NONAGS',       'No backup reminders, suggestions and "finish setting up" screens; blocks OneDrive folder backup'),
     @('CLIPBOARD',    'Clipboard history (Win+V)'),
     @('LOCK',         'Lock the screen after 30 minutes without use'),
-    @('NOSLEEP',      'Never sleep while plugged in'),
+    @('NOSLEEP',      'Never sleep while plugged in (desktop PCs: hibernation off too)'),
     @('PWNOEXPIRE',   'Passwords of local accounts never expire'),
     @('TIMESYNC',     'Set the clock from internet time servers'),
     @('BITLOCKER256', 'BitLocker uses 256-bit when a drive is encrypted from now on'),
     @('NEWUSERS',     'New accounts on this PC start with these settings too'),
     @('UPDATES',      'Install Windows updates (can take an hour)'),
-    @('OPTIONAL',     '   ... optional updates and drivers as well'),
+    @('OPTIONAL',     '   ... optional updates (previews too) and drivers as well'),
     @('PRIVATENET',   'Treat the current network as Private - only at home or at work'),
     @('RDP',          'Allow Remote Desktop into this PC (not on Home) - needs strong passwords'),
     @('NOIPV6',       'Turn off IPv6 - can break the internet with some providers')
@@ -239,6 +243,7 @@ Add-LogLine (' User     : ' + $UserName)
 Add-LogLine (' Windows  : {0} {1}, build {2}.{3}' -f $Nt.EditionID, $Nt.DisplayVersion, $Build, $Nt.UBR)
 Add-LogLine (' Started  : ' + [DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss', $Inv))
 Add-LogLine (' Script   : ' + $Version)
+Add-LogLine ' Note     : this log names your PC, user, accounts and network adapters. Check it before you share it.'
 Add-LogLine '============================================================'
 Write-Host (' Log: ' + $LogFile)
 
@@ -267,11 +272,16 @@ $PerUser = @(
     @('NONAGS', $cdm, 'SubscribedContentEnabled', 'DWord', 0),
     @('NONAGS', $cdm, 'SubscribedContent-310093Enabled', 'DWord', 0),
     @('NONAGS', $cdm, 'SubscribedContent-338389Enabled', 'DWord', 0),
+    @('NONAGS', $cdm, 'SubscribedContent-338393Enabled', 'DWord', 0),
+    @('NONAGS', $cdm, 'SubscribedContent-353694Enabled', 'DWord', 0),
+    @('NONAGS', $cdm, 'SubscribedContent-353696Enabled', 'DWord', 0),
+    @('NONAGS', $adv, 'Start_IrisRecommendations', 'DWord', 0),
     @('NONAGS', "$CV\SystemSettings\AccountNotifications", 'EnableAccountNotifications', 'DWord', 0),
     @('NONAGS', "$ntf\Windows.SystemToast.BackupReminder", 'Enabled', 'DWord', 0),
     @('CLIPBOARD', 'Software\Microsoft\Clipboard', 'EnableClipboardHistory', 'DWord', 1),
     @('LOCK', 'Control Panel\Desktop', 'ScreenSaveActive', 'String', '1'),
     @('LOCK', 'Control Panel\Desktop', 'ScreenSaveTimeOut', 'String', '1800'),
+    @('LOCK', 'Control Panel\Desktop', 'SCRNSAVE.EXE', 'String', (Join-Path $env:SystemRoot 'System32\scrnsave.scr')),
     @('LOCK', 'Software\Policies\Microsoft\Windows\Control Panel\Desktop', 'ScreenSaverIsSecure', 'String', '1')
 )
 if ($Laptop) { $PerUser += , @('TASKBAR', $adv, 'IsBatteryPercentageEnabled', 'DWord', 1) }
@@ -366,7 +376,16 @@ Invoke-Step 'NONAGS' 'Reminders and suggestions' {
 
 Invoke-Step 'CLIPBOARD' 'Clipboard history' { Set-RegList 'Users' "$Sid\" (Get-Rows 'CLIPBOARD') 'Clipboard history on - press Win+V' }
 
-Invoke-Step 'LOCK' 'Screen lock' { Set-RegList 'Users' "$Sid\" (Get-Rows 'LOCK') 'Locks after 30 minutes without use' }
+# Windows ignores the time-out when no screen saver is chosen, so the blank one is
+# set. A screen saver this user picked already is kept.
+Invoke-Step 'LOCK' 'Screen lock' {
+    $rows = Get-Rows 'LOCK'
+    $now = ''
+    $k = [Microsoft.Win32.Registry]::Users.OpenSubKey("$Sid\Control Panel\Desktop")
+    if ($k) { $now = [string]$k.GetValue('SCRNSAVE.EXE'); $k.Dispose() }
+    if ($now -and (Test-Path -LiteralPath $now)) { $rows = @($rows | Where-Object { $_[2] -ne 'SCRNSAVE.EXE' }) }
+    Set-RegList 'Users' "$Sid\" $rows 'Locks after 30 minutes without use'
+}
 
 # A laptop that never sleeps on battery runs flat, or hot in a bag, and without
 # hibernation it loses open work when it does. So there only the plugged-in
