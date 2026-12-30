@@ -67,6 +67,7 @@ jobs:
               Check "$r\Software\Policies\Microsoft\Windows\Explorer" 'DisableSearchBoxSuggestions' 1
           }
           Check 'HKLM:\SOFTWARE\Policies\Microsoft\FVE' 'EncryptionMethodWithXtsOs' 7
+          Check 'HKLM:\SOFTWARE\Policies\Microsoft\Dsh' 'AllowNewsAndInterests' 0
           Check 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' 'fDenyTSConnections' 0
           [void][xml](Get-Content -Raw "$env:ProgramData\Win11Setup\TaskbarLayout.xml")
           if ($script:bad) { throw "$script:bad value(s) wrong" }

@@ -223,6 +223,23 @@ function Set-RegList([string]$Hive, [string]$Prefix, $Rows, [string]$What) {
     if ($bad) { Write-Log 'WARN' ('{0} - {1} of {2} values could not be set' -f $What, $bad, @($Rows).Count) }
     else { Write-Log 'OK' $What }
 }
+# One computer policy (a DWord), set the way gpedit.msc does: in the local Group
+# Policy, which Windows then applies itself. Uses the policy file functions of the
+# BitLocker part at the end of this file. Other policies in there are kept.
+function Set-LocalPolicy([string]$Path, [string]$Name, [int]$Value) {
+    $part = ([IO.File]::ReadAllText($env:W11_SELF) -split ('#__WIN11_' + 'BITLOCKER__'))[1]
+    . ([scriptblock]::Create(($part -split '(?m)^# -+ (?:Registry\.pol I/O|verification) -+\s*$')[1]))
+    $root = Join-Path $env:SystemRoot 'System32\GroupPolicy'
+    $pol = Join-Path $root 'Machine\Registry.pol'
+    New-Item -ItemType Directory -Path (Join-Path $root 'Machine') -Force | Out-Null
+    $old = Read-PolFile -Path $pol
+    if (Test-Path -LiteralPath $pol) { Copy-Item -LiteralPath $pol -Destination ('{0}.bak-{1}' -f $pol, [DateTime]::Now.ToString('yyyyMMdd-HHmmss', $Inv)) -Force }
+    $new = @($old | Where-Object { -not ($_.Key -ieq $Path -and $_.ValueName -ieq $Name) })
+    $new += [PSCustomObject]@{ Key = $Path; ValueName = $Name; Type = 4; Data = [BitConverter]::GetBytes([int]$Value) }
+    [void](Write-PolFile -Path $pol -Entries $new)
+    [void](Update-GptIni -Path (Join-Path $root 'gpt.ini'))
+    [void](Invoke-Native 'gpupdate.exe' @('/target:computer', '/force'))
+}
 # Starts something as the signed-in user, without administrator rights.
 function Start-AsUser([string]$Exe, [string]$Arguments) {
     $n = 'Win11Setup-' + [guid]::NewGuid().ToString('N')
@@ -292,8 +309,16 @@ $SettingsButton = [byte[]](0x86, 0x08, 0x73, 0x52, 0xAA, 0x51, 0x43, 0x42, 0x9F,
 
 Invoke-Step 'TASKBAR' 'Taskbar, clock and Start' {
     Set-RegList 'Users' "$Sid\" (Get-Rows 'TASKBAR') 'Taskbar on the left, End task, emoji icon, date and time in the clock'
-    Set-Reg 'LocalMachine' 'SOFTWARE\Policies\Microsoft\Dsh' 'AllowNewsAndInterests' 'DWord' 0
-    Write-Log 'OK' 'Widgets off'
+    # Newer Windows builds refuse this value from a script, so there it goes
+    # through the local Group Policy.
+    $dsh = 'SOFTWARE\Policies\Microsoft\Dsh'
+    try {
+        try { Set-Reg 'LocalMachine' $dsh 'AllowNewsAndInterests' 'DWord' 0 }
+        catch { Write-Log 'INFO' 'Windows refused the direct Widgets setting; using Group Policy'; Set-LocalPolicy $dsh 'AllowNewsAndInterests' 0 }
+        $got = (Get-ItemProperty -LiteralPath ('HKLM:\' + $dsh) -ErrorAction SilentlyContinue).AllowNewsAndInterests
+        if ($null -eq $got -or $got -ne 0) { throw 'the policy did not arrive' }
+        Write-Log 'OK' 'Widgets off'
+    } catch { Write-Log 'WARN' ('Widgets are still on ({0}). Turn them off in Settings > Personalization > Taskbar.' -f $_.Exception.Message) }
     $k = [Microsoft.Win32.Registry]::Users.CreateSubKey("$Sid\$CV\Start")
     try {
         $now = [byte[]]@($k.GetValue('VisiblePlaces') | Where-Object { $null -ne $_ })
